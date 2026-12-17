@@ -72,3 +72,59 @@ test('throttles repeated attempts', async () => {
 test('has no public read or export', async () => {
     expect((await request(app).get('/api/launch-signups')).status).toBe(404);
 });
+describe('admin read of the launch list', () => {
+    const AccessLog = require('../models/AccessLog');
+    const mongoose = require('mongoose');
+    const { listLaunchSignups, exportLaunchSignups } = require('../controllers/launchSignupController');
+    const DAY = 24 * 60 * 60 * 1000;
+    const admin = () => ({ userId: new mongoose.Types.ObjectId(), role: 'admin', email: 'admin@x.co' });
+    const mockRes = () => {
+        const res = {};
+        res.status = jest.fn().mockReturnValue(res);
+        res.json = jest.fn().mockReturnValue(res);
+        res.send = jest.fn().mockReturnValue(res);
+        res.setHeader = jest.fn().mockReturnValue(res);
+        return res;
+    };
+    const seed = () => LaunchSignup.insertMany([
+        { email: 'old@example.com', consentAt: new Date(Date.now() - 60 * DAY) },
+        { email: 'month@example.com', consentAt: new Date(Date.now() - 20 * DAY) },
+        { email: 'week@clinic.org', consentAt: new Date(Date.now() - 2 * DAY) },
+    ]);
+
+    test('counts the whole list and returns the newest first', async () => {
+        await seed();
+        const res = mockRes();
+        await listLaunchSignups({ auth: admin(), query: {} }, res, jest.fn());
+        const body = res.json.mock.calls[0][0];
+        expect(body).toMatchObject({ total: 3, matching: 3, last7Days: 1, last30Days: 2 });
+        expect(body.signups.map((s) => s.email)).toEqual(['week@clinic.org', 'month@example.com', 'old@example.com']);
+        expect(body.signups[0]).toHaveProperty('signedUpAt');
+    });
+
+    test('filters by email without letting the search be a regex', async () => {
+        await seed();
+        const res = mockRes();
+        await listLaunchSignups({ auth: admin(), query: { q: 'CLINIC' } }, res, jest.fn());
+        expect(res.json.mock.calls[0][0]).toMatchObject({ total: 3, matching: 1 });
+
+        const wildcard = mockRes();
+        await listLaunchSignups({ auth: admin(), query: { q: '.*' } }, wildcard, jest.fn());
+        expect(wildcard.json.mock.calls[0][0].matching).toBe(0);
+    });
+
+    test('reading and exporting are logged with a count, never the addresses', async () => {
+        await seed();
+        await listLaunchSignups({ auth: admin(), query: {} }, mockRes(), jest.fn());
+        const res = mockRes();
+        await exportLaunchSignups({ auth: admin(), query: {} }, res, jest.fn());
+
+        const csv = res.send.mock.calls[0][0];
+        expect(csv.split('\r\n')[0]).toBe('Email,Signed up,Consent,Source');
+        expect(csv).toContain('old@example.com');
+
+        const entries = await AccessLog.find({ resource: 'launch_signups' }).lean();
+        expect(entries.map((e) => e.count)).toEqual([3, 3]);
+        expect(JSON.stringify(entries)).not.toContain('@example.com');
+    });
+});

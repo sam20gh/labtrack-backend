@@ -42,6 +42,11 @@ const AccessLogSchema = new mongoose.Schema({
              * and the viewer write entries of their own — with a count, never the rows.
              */
             'access_log',
+            /**
+             * The homepage launch list, read or exported by an administrator. Not patient
+             * data, but email addresses all the same; logged with a count, like a listing.
+             */
+            'launch_signups',
         ],
         index: true,
     },

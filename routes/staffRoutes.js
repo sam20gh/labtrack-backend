@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const c = require('../controllers/staffController');
+const launch = require('../controllers/launchSignupController');
 const { authenticateToken, requireRole, requireMfa } = require('../middleware/authMiddleware');
 
 /**
@@ -20,6 +21,13 @@ router.get('/status', c.getStaffStatus);
  */
 router.get('/access-log', c.getAccessLog);
 router.get('/access-log/export', c.exportAccessLog);
+
+/**
+ * The homepage launch list. Its public route accepts signups and has no read; this is the
+ * read. See controllers/launchSignupController.js.
+ */
+router.get('/launch-signups', launch.listLaunchSignups);
+router.get('/launch-signups/export', launch.exportLaunchSignups);
 
 router.get('/', c.listStaff);
 router.post('/invite', c.inviteStaff);
