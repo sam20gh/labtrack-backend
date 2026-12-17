@@ -81,6 +81,78 @@ describe('effort minutes', () => {
      * the stream" and the day read 4 effort minutes. The person's rating decides a workout the
      * band also saw, and the band is never the evidence in water.
      */
+    describe('a recording with its own heart rate, minute by minute', () => {
+        const HOUR = 3600000;
+        /** A track with a fix a second: `legs` of [minutes, bpm | null]. */
+        const trackOf = (legs, pauses) => {
+            const t = [];
+            const hr = [];
+            let at = T0;
+            for (const [minutes, bpm] of legs) {
+                for (let s = 0; s < minutes * 60; s++) { t.push(at); hr.push(bpm); at += 1000; }
+            }
+            return { t, hr, pauses };
+        };
+        const walk = (hrMinutes, extra = {}) => ({
+            _id: 'walk', type: 'walking', source: 'live', startedAt: new Date(T0), durationSec: 45 * 60,
+            avgBpm: 105, hrMinutes, ...extra,
+        });
+
+        test('a walk with a brisk quarter of an hour counts that quarter of an hour', () => {
+            // 30 min at 100 (56% of 180), 15 at 125 (69%). The average, 108, is light: before
+            // 2026-12-03 the whole walk counted nothing.
+            const hrMinutes = effort.minuteMeans(trackOf([[30, 100], [15, 125]]));
+            expect(hrMinutes).toHaveLength(45);
+            const day = effort.effortForDay({ sessions: [walk(hrMinutes, { avgBpm: 108 })], maxHr });
+            expect(day.effortMin).toBe(15);
+            expect(day.breakdown.sessions[0]).toMatchObject({ basis: 'heart_rate', intensity: 'moderate', countedMin: 15, effortMin: 15 });
+        });
+
+        test('a walk that never left light counts nothing, and says it was measured', () => {
+            const day = effort.effortForDay({ sessions: [walk(effort.minuteMeans(trackOf([[45, 100]])))], maxHr });
+            expect(day.effortMin).toBe(0);
+            expect(day.breakdown.sessions[0]).toMatchObject({ basis: 'heart_rate', intensity: 'light', countedMin: 0 });
+        });
+
+        test('a run with a warm-up counts double only for its hard minutes', () => {
+            const hrMinutes = effort.minuteMeans(trackOf([[10, 120], [20, 150]]));
+            const run = { ...walk(hrMinutes), type: 'jogging', durationSec: 30 * 60, avgBpm: 140 };
+            expect(effort.effortForDay({ sessions: [run], maxHr }).effortMin).toBe(10 + 2 * 20);
+        });
+
+        test('minutes the bracelet missed take the average, not nothing', () => {
+            // Twenty measured minutes at 125, twenty-five with the link down.
+            const hrMinutes = effort.minuteMeans(trackOf([[20, 125], [25, null]]));
+            expect(hrMinutes).toHaveLength(20);
+            const day = effort.effortForDay({ sessions: [walk(hrMinutes, { avgBpm: 125 })], maxHr });
+            expect(day.effortMin).toBe(45);
+        });
+
+        test('leaves out a manual pause and a minute with too few readings', () => {
+            const track = trackOf([[10, 130]], [[T0 + 5 * MIN, T0 + 7 * MIN]]);
+            track.hr.fill(null, 8 * 60 + 5, 9 * 60); // five readings in minute 8
+            expect(effort.minuteMeans(track)).toHaveLength(7);
+            expect(effort.minuteMeans({ t: track.t })).toEqual([]);
+            expect(effort.minuteMeans(null)).toEqual([]);
+        });
+
+        test('claims the band\'s records inside it, so nothing is counted twice', () => {
+            const blocks = streamOf([125, 125, 125]); // the same 45 minutes, seen by the band
+            const day = effort.effortForDay({
+                blocks, maxHr,
+                sessions: [{ ...walk(effort.minuteMeans(trackOf([[45, 125]]))), endedAt: new Date(T0 + 0.75 * HOUR) }],
+            });
+            expect(day.effortMin).toBe(45);
+            expect(day.breakdown.bandMin).toBe(0);
+        });
+
+        test('a watch summary with only an average is judged on the average, as before', () => {
+            const day = effort.effortForDay({ sessions: [{ _id: 'w', type: 'walking', startedAt: new Date(T0), durationSec: 1800, avgBpm: 125 }], maxHr });
+            expect(day.breakdown.sessions[0]).toMatchObject({ basis: 'heart_rate', intensity: 'moderate', effortMin: 30 });
+            expect(day.breakdown.sessions[0].countedMin).toBeUndefined();
+        });
+    });
+
     describe('a swim logged by hand with the band on', () => {
         const swimStart = T0 + 120 * MIN;
         const wristInWater = Object.fromEntries(Array.from({ length: 24 }, (_, i) =>

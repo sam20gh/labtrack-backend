@@ -74,6 +74,12 @@ const ActivitySessionSchema = new mongoose.Schema({
     elevationM: { type: Number },
     avgBpm: { type: Number, min: 0 },
     maxBpm: { type: Number, min: 0 },
+    /**
+     * A live recording's heart rate as one mean per minute, for the minutes the bracelet
+     * covered (`effort.minuteMeans`). What effort is counted from, minute by minute. Absent
+     * means "not worked out yet"; an empty array means "worked out, and there was none".
+     */
+    hrMinutes: { type: [Number], default: undefined },
     /** Steps per minute. */
     cadence: { type: Number, min: 0 },
 

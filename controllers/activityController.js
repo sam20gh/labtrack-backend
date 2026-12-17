@@ -6,7 +6,7 @@ const PlanItem = require('../models/PlanItem');
 const User = require('../models/userModel');
 const { recomputeDay, localDay, resolveDay, normaliseType, absorbStoreTwins } = require('../utils/healthSync');
 const { ageFrom } = require('../utils/ageProfile');
-const { maxHrFromAge } = require('../utils/effort');
+const { maxHrFromAge, minuteMeans } = require('../utils/effort');
 const { computeTargets, deriveGuidance, explain } = require('../utils/activityTargets');
 const { scoreSession, scoreWindow, bandFor } = require('../utils/activityScore');
 const { breakdownByType, activeHours, comparePeriods } = require('../utils/activityInsight');
@@ -795,6 +795,7 @@ exports.createLiveSession = async (req, res) => {
                 elevationM: metrics.elevationGainM ?? undefined,
                 avgBpm: metrics.avgBpm ?? undefined,
                 maxBpm: metrics.maxBpm ?? undefined,
+                hrMinutes: minuteMeans({ t: columns.t, hr: columns.hr, pauses }),
                 cadence: stepCount && metrics.movingSec > 0
                     ? Math.round(stepCount / (metrics.movingSec / 60))
                     : undefined,

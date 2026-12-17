@@ -13,7 +13,8 @@
  * **Intensity comes from the heart, then from the workout, never from steps.** In order:
  *   1. the bracelet's continuous stream (`HeartStream` blocks), each block's mean against an
  *      estimated maximum heart rate;
- *   2. a workout the stream did not cover, by its average heart rate;
+ *   2. a workout with its own heart rate: minute by minute where it was recorded beside the
+ *      route (`hrMinutes`), and by its average where only an average exists;
  *   3. a workout with no heart rate, by the effort the person gave it, then by its type.
  * Steps are a count of something else; a day of pottering is many steps and no effort.
  *
@@ -162,10 +163,54 @@ const WATER = /swim|surf|water|div(e|ing)|paddl|snorkel|kayak|canoe/;
  */
 const intensityFromRating = (rating) => (rating >= 4 ? 'vigorous' : rating >= 3 ? 'moderate' : 'light');
 
+/** Readings a minute needs before its mean is a minute's heart rate. A fix arrives a second. */
+const MIN_READINGS_PER_MINUTE = 10;
+const HR_MIN = 30;
+const HR_MAX = 230;
+
+/**
+ * A recorded track's heart rate as one mean per minute, for the minutes that have one.
+ *
+ * Stored on the session as `hrMinutes`, so the day can be recomputed without loading a track
+ * of thousands of fixes. Readings inside a manual pause are left out, as the session's average
+ * leaves them out. A minute the bracelet did not cover has no entry: it is not a light minute,
+ * it is an unmeasured one, and `judgeSession` gives it the session's average.
+ */
+const minuteMeans = (track) => {
+    const t = Array.isArray(track?.t) ? track.t : [];
+    const hr = Array.isArray(track?.hr) ? track.hr : [];
+    const pauses = (Array.isArray(track?.pauses) ? track.pauses : [])
+        .filter((p) => Array.isArray(p) && finite(p[0]) && finite(p[1]));
+    const start = t.find(finite);
+    if (!finite(start) || !hr.length) return [];
+
+    const buckets = new Map();
+    for (let i = 0; i < t.length; i++) {
+        const at = t[i];
+        const bpm = hr[i];
+        if (!finite(at) || !finite(bpm) || bpm < HR_MIN || bpm > HR_MAX || at < start) continue;
+        if (pauses.some(([s, e]) => at >= s && at <= e)) continue;
+        const key = Math.floor((at - start) / 60000);
+        const b = buckets.get(key) || [0, 0];
+        b[0] += 1;
+        b[1] += bpm;
+        buckets.set(key, b);
+    }
+    return [...buckets.entries()]
+        .filter(([, [n]]) => n >= MIN_READINGS_PER_MINUTE)
+        .sort((a, b) => a[0] - b[0])
+        .map(([, [n, sum]]) => Math.round(sum / n));
+};
+
 /**
  * One workout's effort, and what decided it. Strongest evidence first:
  *
- *   heart_rate  the workout's own average heart rate (a watch recorded the session)
+ *   heart_rate  the workout's own heart rate. Minute by minute when the session carries
+ *               `hrMinutes` (a live recording with the bracelet on): a 45-minute walk with a
+ *               brisk quarter of an hour counts that quarter of an hour. Before 2026-12-03 the
+ *               whole session was one average, so that walk counted nothing and a run with a
+ *               long warm-up counted double throughout. Minutes the bracelet missed take the
+ *               average. A session with only an average (a watch's summary) is judged on it.
  *   rating      the effort the person gave it — what they say about their own session
  *   band        the bracelet's stream inside the workout's window (never for water)
  *   type        the kind of workout, when nothing measured or rated it
@@ -180,8 +225,25 @@ const judgeSession = (session, maxHr, inside) => {
     let basis;
     let moderate = 0;
     let vigorous = 0;
+    let countedMin = null;
 
-    if (finite(session.avgBpm) && session.avgBpm > 0 && maxHr) {
+    const hasAverage = finite(session.avgBpm) && session.avgBpm > 0;
+    const perMinute = Array.isArray(session.hrMinutes) ? session.hrMinutes.filter((b) => finite(b) && b > 0) : [];
+    if (perMinute.length && maxHr) {
+        for (const bpm of perMinute) {
+            const level = intensityOf(bpm / maxHr);
+            if (level === 'moderate') moderate += 1;
+            if (level === 'vigorous') vigorous += 1;
+        }
+        const unmeasured = Math.max(0, minutes - perMinute.length);
+        const average = perMinute.reduce((a, b) => a + b, 0) / perMinute.length;
+        const rest = intensityOf((hasAverage ? session.avgBpm : average) / maxHr);
+        if (rest === 'moderate') moderate += unmeasured;
+        if (rest === 'vigorous') vigorous += unmeasured;
+        basis = 'heart_rate';
+        intensity = vigorous > 0 ? 'vigorous' : moderate > 0 ? 'moderate' : 'light';
+        countedMin = Math.round(moderate + vigorous);
+    } else if (hasAverage && maxHr) {
         intensity = intensityOf(session.avgBpm / maxHr);
         basis = 'heart_rate';
     } else if (finite(session.effort)) {
@@ -197,7 +259,7 @@ const judgeSession = (session, maxHr, inside) => {
         basis = 'type';
     }
 
-    if (basis !== 'band') {
+    if (basis !== 'band' && countedMin == null) {
         if (intensity === 'moderate') moderate = minutes;
         if (intensity === 'vigorous') vigorous = minutes;
     }
@@ -208,6 +270,8 @@ const judgeSession = (session, maxHr, inside) => {
         durationMin: Math.round(minutes),
         intensity,
         basis,
+        // Only when judged minute by minute: how many minutes were moderate or higher.
+        ...(countedMin != null ? { countedMin } : {}),
         moderate,
         vigorous,
         effortMin: Math.round(moderate + 2 * vigorous),
@@ -278,7 +342,7 @@ const effortForDay = ({ blocks = null, sessions = [], maxHr = null }) => {
 };
 
 /** Bump when the rules change, so days stored under the old ones are recomputed on read. */
-const EFFORT_VERSION = 2;
+const EFFORT_VERSION = 3;
 
 module.exports = {
     EFFORT_VERSION,
@@ -290,5 +354,6 @@ module.exports = {
     maxHrFromAge,
     recordMinutes,
     fromStream,
+    minuteMeans,
     effortForDay,
 };

@@ -26,7 +26,7 @@ const { classify } = require('./bloodPressure');
 const { scoreNight } = require('./sleepScore');
 const { scoreSession } = require('./activityScore');
 const { clusterSessions, mergeSessions, STITCH_GAP_MIN } = require('./sleepStitch');
-const { effortForDay, maxHrFromAge, EFFORT_VERSION } = require('./effort');
+const { effortForDay, maxHrFromAge, minuteMeans, EFFORT_VERSION } = require('./effort');
 
 /** `YYYY-MM-DD` for an instant in a given timezone offset (minutes, as `getTimezoneOffset()`). */
 const localDay = (date, tzOffsetMinutes = 0) => {
@@ -701,7 +701,7 @@ const recomputeDay = async (userId, day) => {
     const User = require('../models/userModel');
     const [sessions, nights, samples, existing, stream, user] = await Promise.all([
         ActivitySession.find({ userId, day })
-            .select('type startedAt endedAt durationSec distanceM activeKcal avgBpm effort scoreDelta').lean(),
+            .select('type startedAt endedAt durationSec distanceM activeKcal avgBpm effort scoreDelta source hrMinutes').lean(),
         SleepSession.find({ userId, day }).select('asleepMin inBedMin stages efficiency score').lean(),
         HeartRateSample.find({ userId, day }).select('bpm context').lean(),
         DailyMetrics.findOne({ userId, day }).select('heart.spreadSource').lean(),
@@ -710,6 +710,15 @@ const recomputeDay = async (userId, day) => {
     ]);
 
     const set = { recomputedAt: new Date() };
+
+    // A live recording stored before `hrMinutes` existed: work it out from its track, once.
+    for (const s of sessions) {
+        if (s.source !== 'live' || Array.isArray(s.hrMinutes)) continue;
+        const ActivityTrack = require('../models/ActivityTrack');
+        const track = await ActivityTrack.findOne({ sessionId: s._id }).select('t hr pauses -_id').lean();
+        s.hrMinutes = minuteMeans(track);
+        await ActivitySession.updateOne({ _id: s._id }, { $set: { hrMinutes: s.hrMinutes } });
+    }
 
     // Effort minutes and heart-rate zones, rebuilt from the stream and the workouts like
     // everything else here. Required lazily for the reason `metricRollup` is below.

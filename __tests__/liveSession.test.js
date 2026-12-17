@@ -209,6 +209,25 @@ describe('POST /activity/sessions/live', () => {
         expect(track.t).toHaveLength(load('loop5k').track.t.length);
     });
 
+    it('keeps the heart rate minute by minute, and works it out for a run stored before it did', async () => {
+        const userId = await seedUser({ weight: 70, dob: '1986-03-15' });
+        const { body } = await upload(userId, bodyFor('loop5k'));
+        const minutes = body.session.hrMinutes;
+        expect(Array.isArray(minutes)).toBe(true);
+        expect(minutes.length).toBeGreaterThan(15);
+
+        const day = body.session.day;
+        const counted = (await DailyMetrics.findOne({ userId, day }).lean()).activity.effortBreakdown.sessions[0];
+        expect(counted).toMatchObject({ basis: 'heart_rate' });
+        expect(typeof counted.countedMin).toBe('number');
+
+        // A run uploaded before the field existed: the next recompute fills it from the track.
+        await ActivitySession.updateOne({ _id: body.session._id }, { $unset: { hrMinutes: 1 } });
+        const { recomputeDay } = require('../utils/healthSync');
+        await recomputeDay(userId, day);
+        expect((await ActivitySession.findById(body.session._id).lean()).hrMinutes).toEqual(minutes);
+    });
+
     it('answers a retry with the stored row, 200 not 409, and stores one', async () => {
         const userId = await seedUser({ weight: 70 });
         const first = await upload(userId, bodyFor('redLight'));
